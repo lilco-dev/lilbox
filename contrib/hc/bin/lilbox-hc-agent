@@ -14,7 +14,8 @@ set -eu
 
 LILBOX_BIN=${LILBOX_BIN:-lilbox}
 AGENT=${LILBOX_AGENT_CMD:-claude}
-IMAGE=${LILBOX_IMAGE:-python}
+# Empty = the pinned exeuntu template (agents preinstalled); set to override.
+IMAGE=${LILBOX_IMAGE:-}
 HOST=${LILBOX_SSH_HOST:-}
 # Non-empty: create remote boxes as tailnet nodes (`new --tailnet`), so they
 # can reach tailnet-only services (e.g. a model gateway) despite the
@@ -56,18 +57,25 @@ running) ;;
 	fi
 	if [ -n "$HOST" ]; then
 		echo "booting $name on $HOST ..."
-		if [ -n "$TAILNET" ]; then
-			lilbox_cmd new --tailnet --image "$IMAGE" "$name"
+		set -- new
+		[ -z "$TAILNET" ] || set -- "$@" --tailnet
+		if [ -n "$IMAGE" ]; then
+			set -- "$@" --image "$IMAGE"
 		else
-			lilbox_cmd new --image "$IMAGE" "$name"
+			set -- "$@" --template exeuntu
 		fi
+		lilbox_cmd "$@" "$name"
 	else
 		[ -d "$path" ] || {
 			echo "lilbox-hc-agent: directory is gone: $path" >&2
 			exit 1
 		}
 		echo "booting $name for $path ..."
-		"$LILBOX_BIN" agent "$name" --workspace "$path" --image "$IMAGE"
+		set -- agent "$AGENT" --prepare --name "$name" --workspace "$path"
+		if [ -n "$IMAGE" ]; then
+			set -- "$@" --image "$IMAGE"
+		fi
+		"$LILBOX_BIN" "$@"
 	fi
 	;;
 *)
@@ -120,4 +128,4 @@ fi
 
 # `lilbox attach` is a raw PTY bridge to the guest, so the agent's OSC 7501
 # escapes reach the core. The agent command travels as a positional arg.
-exec "$LILBOX_BIN" attach "$name" -- sh -lc 'cd /workspace 2>/dev/null || true; exec "$1"' sh "$AGENT"
+exec "$LILBOX_BIN" attach "$name" -- sh -lc 'cd /workspace && exec "$1"' sh "$AGENT"
