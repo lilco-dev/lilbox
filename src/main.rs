@@ -1,5 +1,6 @@
 mod app;
 mod auth;
+mod bifrost;
 mod cli;
 mod commands;
 mod config;

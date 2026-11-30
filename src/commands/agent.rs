@@ -317,7 +317,7 @@ pub(crate) async fn cmd_agent(app: &App, args: AgentArgs) -> Result<i32> {
     }
     let task = args.task.join(" ");
     let command = agent_launch_command(&task);
-    run_guest(&sandbox, &command, Some(AGENT_WORKDIR), &exec_env).await
+    run_guest(app, &sandbox, &command, Some(AGENT_WORKDIR), &exec_env).await
 }
 
 #[cfg(test)]

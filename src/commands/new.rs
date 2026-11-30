@@ -329,7 +329,7 @@ pub(crate) async fn cmd_new(app: &App, args: NewArgs, opts: NewOptions) -> Resul
         // so Ctrl-C in the interactive session ends the shell rather than
         // reaping a fully-provisioned box.
         if std::io::stdin().is_terminal() {
-            return attach_guest(&sandbox, &name, &[]).await;
+            return attach_guest(app, &sandbox, &name, &[]).await;
         }
         // No TTY (scripted `ssh host new ... < /dev/null`): can't attach, so
         // print how to reach the box instead.

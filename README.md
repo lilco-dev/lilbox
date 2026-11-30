@@ -677,6 +677,27 @@ configure the guest. Requires `jq`.
 is **CLI flag > template > config > built-in default**. See
 [`config.toml.example`](config.toml.example).
 
+### Bifrost: shared model + MCP auth for boxes
+
+If `~/.config/lilbox/bifrost.env` exists (mode 600):
+
+```sh
+BIFROST_URL=https://bifrost.example.com
+BIFROST_VK=sk-bf-...
+```
+
+every exec/attach seeds pi's config in the guest from your
+[bifrost](https://github.com/maximhq/bifrost) gateway: `models.json` (an
+`openai-completions` provider at `$BIFROST_URL/v1`, with the model list fetched
+live from `/v1/models` for that virtual key), `mcp.json` (the gateway's `/mcp`
+as one HTTP server), and — only when absent, so in-box `/model` choices
+survive — `settings.json` defaulting to a coding-tuned model. Files are
+root-only (0600) in the box. One shared virtual key authenticates every box;
+rotating it propagates on the next attach. Seeding is best-effort: an
+unreachable bifrost warns and leaves the box unseeded rather than failing the
+attach. On a gateway host, the file lives in the *gateway user's* config dir,
+so every box created over SSH gets it too.
+
 ## Testing
 
 Run the Rust unit tests and compile checks with Cargo:
