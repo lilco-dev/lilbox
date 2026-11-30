@@ -69,17 +69,31 @@ running) ;;
 esac
 
 if [ -n "$HOST" ]; then
-	# Gateway boxes aren't provisioned by `lilbox agent`, so make sure the
-	# agent binary exists (persists in the box's home volume). Only claude has
-	# a known installer here; images like ghcr.io/boldsoftware/exeuntu ship pi
-	# and friends preinstalled, so the probe usually short-circuits.
+	# The probe and attach below embed these in single-quoted shell strings
+	# that cross two ssh command-line joins; refuse anything that could break
+	# out of the quoting.
 	agent_bin=${AGENT%% *}
-	if ! ssh -o BatchMode=yes -T "$HOST" "ssh $name -- command -v $agent_bin" >/dev/null 2>&1; then
+	case $agent_bin in '' | *[!A-Za-z0-9._/-]*)
+		echo "lilbox-hc-agent: unsafe agent name: '$agent_bin'" >&2
+		exit 1
+		;;
+	esac
+	case $AGENT in *"'"*)
+		echo "lilbox-hc-agent: agent command may not contain quotes: '$AGENT'" >&2
+		exit 1
+		;;
+	esac
+	# Gateway boxes aren't provisioned by `lilbox agent`, so make sure the
+	# agent binary exists (persists in the box's home volume). The probe needs
+	# a shell: `command` is a builtin, and the gateway execs argv directly.
+	# Only claude has a known installer; images like
+	# ghcr.io/boldsoftware/exeuntu ship pi and friends preinstalled, so the
+	# probe usually short-circuits.
+	if ! ssh -o BatchMode=yes -T "$HOST" "ssh $name -- sh -c 'command -v $agent_bin'" >/dev/null 2>&1; then
 		case $agent_bin in
 		claude)
-			# The install script travels base64-encoded: it crosses two ssh
-			# command-line joins, and base64 has no characters either side can
-			# mangle.
+			# Non-interactive, so stdin doesn't matter; base64 keeps the script
+			# intact across the two ssh command-line joins.
 			install_b64=$(printf '%s' 'command -v curl >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq curl; } >/dev/null 2>&1; curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1; ln -sf "$HOME/.local/bin/claude" /usr/local/bin/claude 2>/dev/null || true' | base64 -w0)
 			ssh -o BatchMode=yes -T "$HOST" "ssh $name -- sh -c 'echo $install_b64 | base64 -d | sh'"
 			;;
@@ -90,8 +104,10 @@ if [ -n "$HOST" ]; then
 		esac
 	fi
 	# Remote boxes have no /workspace mount; the agent starts in its home dir.
-	agent_b64=$(printf 'cd /workspace 2>/dev/null || true; exec %s' "$AGENT" | base64 -w0)
-	exec ssh -tt "$HOST" "attach $name -- sh -c 'echo $agent_b64 | base64 -d | sh'"
+	# No base64 here: the agent must inherit the attach PTY as stdin, and a
+	# `| base64 -d | sh` pipeline would hand it a dead pipe instead (pi exits
+	# on stdin EOF).
+	exec ssh -tt "$HOST" "attach $name -- sh -lc 'cd /workspace 2>/dev/null || true; exec $AGENT'"
 fi
 
 # `lilbox attach` is a raw PTY bridge to the guest, so the agent's OSC 7501

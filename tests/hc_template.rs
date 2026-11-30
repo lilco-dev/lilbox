@@ -310,18 +310,27 @@ fn agent_entrypoint_remote_flavor_uses_gateway() {
         &flat[new_at..new_at + 4],
         ["new", "--image", "python", name.as_str()]
     );
-    // Agent install + attach travel as one pre-quoted gateway command each,
-    // with the inner script base64-encoded (nothing for two ssh joins to mangle).
+    // Agent-presence probe runs in a shell (the gateway execs argv directly,
+    // and `command` is a builtin); the stub's exit 0 means it's found, so no
+    // install call follows.
+    assert!(
+        flat.iter()
+            .any(|a| *a == format!("ssh {name} -- sh -c 'command -v claude'")),
+        "missing agent probe: {flat:?}"
+    );
+    // The attach command travels pre-quoted for the gateway's shlex, and the
+    // agent must inherit the attach PTY as stdin — a base64 pipeline would
+    // hand it a dead pipe instead (pi exits on stdin EOF).
     let attach = flat
         .iter()
         .rev()
         .find(|a| a.contains("attach"))
         .expect("final attach command");
-    assert!(
-        attach.starts_with(&format!("attach {name} -- sh -c 'echo ")),
-        "attach must exec inside the box via the gateway: {attach}"
+    assert_eq!(
+        *attach,
+        format!("attach {name} -- sh -lc 'cd /workspace 2>/dev/null || true; exec claude'")
     );
-    assert!(attach.ends_with("| base64 -d | sh'"));
+    assert!(!attach.contains("base64"));
 
     let _ = fs::remove_dir_all(home);
 }
