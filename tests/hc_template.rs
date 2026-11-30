@@ -214,6 +214,8 @@ fn agent_entrypoint_creates_box_then_attaches_agent() {
         .current_dir(&work)
         .env("PATH", &path_with_stub)
         .env("HOME", &home)
+        .env("LILBOX_AGENT_CMD", "pi")
+        .env_remove("LILBOX_IMAGE")
         .status()
         .unwrap();
     assert!(status.success());
@@ -222,22 +224,23 @@ fn agent_entrypoint_creates_box_then_attaches_agent() {
     // One recorded invocation after another, args NUL-separated.
     let flat: Vec<&str> = raw.trim_end_matches('\0').split('\0').collect();
     let agent_at = flat.iter().position(|a| *a == "agent").unwrap();
+    let attach_at = flat.iter().position(|a| *a == "attach").unwrap();
     assert_eq!(
-        &flat[agent_at..agent_at + 6],
+        &flat[agent_at..attach_at],
         [
             "agent",
+            "pi",
+            "--prepare",
+            "--name",
             name.as_str(),
             "--workspace",
             work.to_str().unwrap(),
-            "--image",
-            "python"
         ]
     );
-    let attach_at = flat.iter().position(|a| *a == "attach").unwrap();
     assert_eq!(&flat[attach_at..attach_at + 2], ["attach", name.as_str()]);
     assert!(
-        flat[attach_at..].windows(2).any(|w| w == ["sh", "claude"]),
-        "attach must exec the default agent: {flat:?}"
+        flat[attach_at..].windows(2).any(|w| w == ["sh", "pi"]),
+        "attach must exec the selected agent: {flat:?}"
     );
 
     let _ = fs::remove_dir_all(home);
@@ -316,12 +319,11 @@ fn agent_entrypoint_remote_flavor_uses_gateway() {
     let ls_at = flat.iter().position(|a| *a == "ls").unwrap();
     assert_eq!(&flat[ls_at..ls_at + 2], ["ls", "--json"]);
     assert_eq!(flat[ls_at - 1], "lilbox@example.com");
-    // Box creation on the gateway host.
+    // Box creation on the gateway host: with no LILBOX_IMAGE baked, the
+    // remote flavor falls back to the pinned exeuntu template.
     let new_at = flat.iter().position(|a| *a == "new").unwrap();
-    assert_eq!(
-        &flat[new_at..new_at + 4],
-        ["new", "--image", "python", name.as_str()]
-    );
+    assert_eq!(&flat[new_at..new_at + 3], ["new", "--template", "exeuntu"]);
+    assert_eq!(flat[new_at + 3], name.as_str());
     // Agent-presence probe runs in a shell (the gateway execs argv directly,
     // and `command` is a builtin); the stub's exit 0 means it's found, so no
     // install call follows.
@@ -373,7 +375,7 @@ fn agent_entrypoint_remote_flavor_uses_gateway() {
     let new_at = flat2.iter().position(|a| a == "new").unwrap();
     assert_eq!(
         &flat2[new_at..new_at + 5],
-        ["new", "--tailnet", "--image", "python", name.as_str()]
+        ["new", "--tailnet", "--template", "exeuntu", name.as_str()]
     );
 
     let _ = fs::remove_dir_all(home);
