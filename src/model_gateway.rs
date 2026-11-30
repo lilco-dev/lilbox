@@ -1,12 +1,12 @@
-//! Seed pi's provider config from a bifrost gateway so boxes start
+//! Seed pi's provider config from an OpenAI-compatible model gateway so boxes start
 //! authenticated with no per-box `/login`: one shared virtual key routes both
 //! models (OpenAI-compatible `/v1`) and MCP servers (`/mcp`).
 //!
-//! Config lives in `<config_dir>/bifrost.env` (KEY=VALUE lines, mode 600):
+//! Config lives in `<config_dir>/model-gateway.env` (KEY=VALUE lines, mode 600):
 //!
 //! ```sh
-//! BIFROST_URL=https://bifrost.example.com
-//! BIFROST_VK=sk-bf-...
+//! MODEL_GATEWAY_URL=https://gateway.example.com
+//! MODEL_GATEWAY_KEY=sk-bf-...
 //! ```
 //!
 //! Seeding runs before every guest exec/attach and rewrites `models.json` and
@@ -20,21 +20,27 @@ use microsandbox::Sandbox;
 
 const GUEST_PI_DIR: &str = "/root/.pi/agent";
 
-pub(crate) struct BifrostConfig {
+pub(crate) struct GatewayConfig {
     pub(crate) url: String,
     pub(crate) vk: String,
+    /// Optional IP to pin the gateway's hostname to in the guest's
+    /// /etc/hosts. Boxes can't use the host's split-horizon DNS, and the
+    /// gateway is typically tailnet-only: with tailnet-joined boxes
+    /// (`new --tailnet`), pin the gateway's 100.x address here.
+    pub(crate) ip: Option<std::net::IpAddr>,
 }
 
-/// Load `<config_dir>/bifrost.env`. `None` when the file is absent (feature
+/// Load `<config_dir>/model-gateway.env`. `None` when the file is absent (feature
 /// off) or malformed (warned — a broken file must not break box attach).
-pub(crate) fn load(config_dir: &Path) -> Option<BifrostConfig> {
-    let path = config_dir.join("bifrost.env");
+pub(crate) fn load(config_dir: &Path) -> Option<GatewayConfig> {
+    let path = config_dir.join("model-gateway.env");
     let raw = std::fs::read_to_string(&path).ok()?;
     match parse_env(&raw) {
         Some(config) => Some(config),
         None => {
             eprintln!(
-                "warning: {} is missing BIFROST_URL or BIFROST_VK; skipping pi config seeding",
+                "warning: {} is malformed (need MODEL_GATEWAY_URL, MODEL_GATEWAY_KEY, and a valid IP \
+                 for an optional MODEL_GATEWAY_IP); skipping pi config seeding",
                 path.display()
             );
             None
@@ -42,9 +48,10 @@ pub(crate) fn load(config_dir: &Path) -> Option<BifrostConfig> {
     }
 }
 
-fn parse_env(raw: &str) -> Option<BifrostConfig> {
+fn parse_env(raw: &str) -> Option<GatewayConfig> {
     let mut url = None;
     let mut vk = None;
+    let mut ip = None;
     for line in raw.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -52,17 +59,25 @@ fn parse_env(raw: &str) -> Option<BifrostConfig> {
         }
         let (key, value) = line.split_once('=')?;
         match key.trim() {
-            "BIFROST_URL" => url = Some(value.trim().trim_end_matches('/').to_owned()),
-            "BIFROST_VK" => vk = Some(value.trim().to_owned()),
+            "MODEL_GATEWAY_URL" => url = Some(value.trim().trim_end_matches('/').to_owned()),
+            "MODEL_GATEWAY_KEY" => vk = Some(value.trim().to_owned()),
+            "MODEL_GATEWAY_IP" => ip = Some(value.trim().parse().ok()?),
             _ => {}
         }
     }
     match (url, vk) {
         (Some(url), Some(vk)) if !url.is_empty() && !vk.is_empty() => {
-            Some(BifrostConfig { url, vk })
+            Some(GatewayConfig { url, vk, ip })
         }
         _ => None,
     }
+}
+
+/// Hostname of the gateway URL (`https://host[:port][/…]` -> `host`).
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = rest.split('/').next().unwrap_or(rest);
+    rest.split(':').next().unwrap_or(rest)
 }
 
 /// Model IDs from an OpenAI `/v1/models` response.
@@ -79,15 +94,15 @@ fn parse_model_ids(body: &str) -> Result<Vec<String>, serde_json::Error> {
         .unwrap_or_default())
 }
 
-/// pi `models.json`: bifrost as an openai-completions provider with the VK.
-fn models_json(config: &BifrostConfig, models: &[String]) -> String {
+/// pi `models.json`: the gateway as an openai-completions provider with the VK.
+fn models_json(config: &GatewayConfig, models: &[String]) -> String {
     let entries: Vec<serde_json::Value> = models
         .iter()
         .map(|id| serde_json::json!({ "id": id }))
         .collect();
     serde_json::json!({
         "providers": {
-            "bifrost": {
+            "gateway": {
                 "baseUrl": format!("{}/v1", config.url),
                 "api": "openai-completions",
                 "apiKey": config.vk,
@@ -98,21 +113,21 @@ fn models_json(config: &BifrostConfig, models: &[String]) -> String {
     .to_string()
 }
 
-/// pi `mcp.json`: bifrost's MCP gateway as one HTTP server.
-fn mcp_json(config: &BifrostConfig) -> String {
+/// pi `mcp.json`: the gateway's MCP endpoint as one HTTP server.
+fn mcp_json(config: &GatewayConfig) -> String {
     serde_json::json!({
         "mcpServers": {
-            "bifrost": {
+            "gateway": {
                 "url": format!("{}/mcp", config.url),
                 "headers": { "Authorization": format!("Bearer {}", config.vk) },
-                "description": "MCP servers routed through the bifrost gateway",
+                "description": "MCP servers routed through the model gateway",
             }
         }
     })
     .to_string()
 }
 
-/// pi `settings.json`: start on a bifrost model so a fresh box needs no /model
+/// pi `settings.json`: start on a gateway model so a fresh box needs no /model
 /// or /login. Prefer a coding-tuned ID when the VK exposes one.
 fn settings_json(models: &[String]) -> Option<String> {
     let default = models
@@ -121,14 +136,14 @@ fn settings_json(models: &[String]) -> Option<String> {
         .or_else(|| models.first())?;
     Some(
         serde_json::json!({
-            "defaultProvider": "bifrost",
+            "defaultProvider": "gateway",
             "defaultModel": default,
         })
         .to_string(),
     )
 }
 
-async fn fetch_models(config: &BifrostConfig) -> anyhow::Result<Vec<String>> {
+async fn fetch_models(config: &GatewayConfig) -> anyhow::Result<Vec<String>> {
     let body = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()?
@@ -141,13 +156,13 @@ async fn fetch_models(config: &BifrostConfig) -> anyhow::Result<Vec<String>> {
         .await?;
     let models = parse_model_ids(&body)?;
     if models.is_empty() {
-        anyhow::bail!("bifrost returned no models for this virtual key");
+        anyhow::bail!("the gateway returned no models for this virtual key");
     }
     Ok(models)
 }
 
-/// Write pi's bifrost config into the guest. Best-effort throughout: a
-/// bifrost hiccup must degrade to "box without seeded auth" (the agent can
+/// Write pi's gateway config into the guest. Best-effort throughout: a
+/// gateway hiccup must degrade to "box without seeded auth" (the agent can
 /// still /login), never to a failed attach.
 pub(crate) async fn seed(sandbox: &Sandbox, config_dir: &Path) {
     let Some(config) = load(config_dir) else {
@@ -157,7 +172,7 @@ pub(crate) async fn seed(sandbox: &Sandbox, config_dir: &Path) {
         Ok(models) => models,
         Err(err) => {
             eprintln!(
-                "warning: could not fetch bifrost models ({err}); skipping pi config seeding"
+                "warning: could not fetch gateway models ({err}); skipping pi config seeding"
             );
             return;
         }
@@ -169,9 +184,32 @@ pub(crate) async fn seed(sandbox: &Sandbox, config_dir: &Path) {
 
 async fn seed_inner(
     sandbox: &Sandbox,
-    config: &BifrostConfig,
+    config: &GatewayConfig,
     models: &[String],
 ) -> anyhow::Result<()> {
+    // Pin the gateway hostname when MODEL_GATEWAY_IP is set — boxes can't use the
+    // host's split-horizon DNS. Replace any prior pin for the same host so a
+    // changed IP propagates on the next attach.
+    if let Some(ip) = config.ip {
+        let host = url_host(&config.url);
+        if host.is_empty()
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        {
+            anyhow::bail!("MODEL_GATEWAY_URL host '{host}' is not a plain hostname");
+        }
+        let script = format!(
+            "sed -i '/[[:space:]]{host}$/d' /etc/hosts && printf '%s %s\\n' {ip} {host} >> /etc/hosts"
+        );
+        let out = sandbox.shell(&script).await?;
+        if !out.status().success {
+            anyhow::bail!(
+                "could not pin {host} in the guest /etc/hosts: {}",
+                out.stderr().unwrap_or_default()
+            );
+        }
+    }
     let fs = sandbox.fs();
     fs.mkdir(GUEST_PI_DIR).await.ok(); // exists on re-seed
     let write = async |name: &str, body: String| -> anyhow::Result<()> {
@@ -209,28 +247,49 @@ async fn set_mode_600(sandbox: &Sandbox, path: &str) {
 mod tests {
     use super::*;
 
-    fn config() -> BifrostConfig {
-        BifrostConfig {
-            url: "https://bifrost.example.com".into(),
+    fn config() -> GatewayConfig {
+        GatewayConfig {
+            url: "https://gateway.example.com".into(),
             vk: "sk-bf-test".into(),
+            ip: None,
         }
     }
 
     #[test]
     fn parse_env_reads_both_keys_and_ignores_noise() {
         let config = parse_env(
-            "# comment\nBIFROST_URL=https://b.example.com/\nOTHER=x\nBIFROST_VK= sk-bf-1 \n",
+            "# comment\nMODEL_GATEWAY_URL=https://b.example.com/\nOTHER=x\nMODEL_GATEWAY_KEY= sk-bf-1 \n",
         )
         .unwrap();
         assert_eq!(config.url, "https://b.example.com");
         assert_eq!(config.vk, "sk-bf-1");
+        assert_eq!(config.ip, None);
+    }
+
+    #[test]
+    fn parse_env_accepts_an_optional_valid_ip_and_rejects_junk() {
+        let config =
+            parse_env("MODEL_GATEWAY_URL=https://b.example.com\nMODEL_GATEWAY_KEY=k\nMODEL_GATEWAY_IP=100.64.0.7\n")
+                .unwrap();
+        assert_eq!(config.ip, Some("100.64.0.7".parse().unwrap()));
+        assert!(
+            parse_env("MODEL_GATEWAY_URL=https://b.example.com\nMODEL_GATEWAY_KEY=k\nMODEL_GATEWAY_IP=nope\n")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn url_host_strips_scheme_port_and_path() {
+        assert_eq!(url_host("https://b.example.com"), "b.example.com");
+        assert_eq!(url_host("https://b.example.com:8443/x"), "b.example.com");
+        assert_eq!(url_host("b.example.com/v1"), "b.example.com");
     }
 
     #[test]
     fn parse_env_requires_both_keys() {
-        assert!(parse_env("BIFROST_URL=https://b.example.com").is_none());
-        assert!(parse_env("BIFROST_VK=sk-bf-1").is_none());
-        assert!(parse_env("BIFROST_URL=\nBIFROST_VK=").is_none());
+        assert!(parse_env("MODEL_GATEWAY_URL=https://b.example.com").is_none());
+        assert!(parse_env("MODEL_GATEWAY_KEY=sk-bf-1").is_none());
+        assert!(parse_env("MODEL_GATEWAY_URL=\nMODEL_GATEWAY_KEY=").is_none());
     }
 
     #[test]
@@ -241,11 +300,11 @@ mod tests {
     }
 
     #[test]
-    fn models_json_wires_bifrost_provider_with_vk() {
+    fn models_json_wires_gateway_provider_with_vk() {
         let body = models_json(&config(), &["p/one".to_string()]);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let provider = &parsed["providers"]["bifrost"];
-        assert_eq!(provider["baseUrl"], "https://bifrost.example.com/v1");
+        let provider = &parsed["providers"]["gateway"];
+        assert_eq!(provider["baseUrl"], "https://gateway.example.com/v1");
         assert_eq!(provider["api"], "openai-completions");
         assert_eq!(provider["apiKey"], "sk-bf-test");
         assert_eq!(provider["models"][0]["id"], "p/one");
@@ -254,8 +313,8 @@ mod tests {
     #[test]
     fn mcp_json_points_at_gateway_with_bearer_header() {
         let parsed: serde_json::Value = serde_json::from_str(&mcp_json(&config())).unwrap();
-        let server = &parsed["mcpServers"]["bifrost"];
-        assert_eq!(server["url"], "https://bifrost.example.com/mcp");
+        let server = &parsed["mcpServers"]["gateway"];
+        assert_eq!(server["url"], "https://gateway.example.com/mcp");
         assert_eq!(server["headers"]["Authorization"], "Bearer sk-bf-test");
     }
 
@@ -263,7 +322,7 @@ mod tests {
     fn settings_json_prefers_coding_models() {
         let body = settings_json(&["p/k3".to_string(), "p/kimi-for-coding".to_string()]).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(parsed["defaultProvider"], "bifrost");
+        assert_eq!(parsed["defaultProvider"], "gateway");
         assert_eq!(parsed["defaultModel"], "p/kimi-for-coding");
 
         let body = settings_json(&["p/only".to_string()]).unwrap();

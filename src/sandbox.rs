@@ -76,7 +76,7 @@ pub(crate) async fn run_guest(
     if command.is_empty() {
         bail!("nothing to run");
     }
-    crate::bifrost::seed(sandbox, &app.config_dir).await;
+    crate::model_gateway::seed(sandbox, &app.config_dir).await;
     let cmd = &command[0];
     let args = &command[1..];
     let stdin_is_terminal = io::stdin().is_terminal();
@@ -218,7 +218,7 @@ pub(crate) async fn attach_guest(
         return reexec_under_pty_shim(name, cmd);
     }
     if cmd.is_empty() {
-        crate::bifrost::seed(sandbox, &app.config_dir).await;
+        crate::model_gateway::seed(sandbox, &app.config_dir).await;
         return Ok(sandbox.attach_shell().await?);
     }
     run_guest(app, sandbox, cmd, None, &[]).await
@@ -288,7 +288,7 @@ pub(crate) async fn run(app: &App, args: RunArgs) -> Result<i32> {
     }
     let sandbox = builder.create().await?;
     let code = if args.cmd.is_empty() {
-        crate::bifrost::seed(&sandbox, &app.config_dir).await;
+        crate::model_gateway::seed(&sandbox, &app.config_dir).await;
         sandbox.attach_shell().await?
     } else {
         run_guest(app, &sandbox, &args.cmd, None, &[]).await?

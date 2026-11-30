@@ -19,7 +19,12 @@ lilbox hc install --remote-host lilbox@<box-host> \
 `--image` and `--agent` bake `LILBOX_IMAGE` / `LILBOX_AGENT_CMD` into the
 templates' command lines. [exeuntu](https://github.com/boldsoftware/exeuntu)
 (exe.dev's base image) ships pi, claude, codex, and opencode preinstalled,
-which skips the remote flavor's runtime agent install entirely.
+which skips the remote flavor's runtime agent install entirely. `--tailnet`
+bakes `LILBOX_TAILNET=1` into the remote template so new boxes join the
+tailnet as their own nodes — required when the box must reach tailnet-only
+services (e.g. a model gateway; see the root README's
+[model gateway section](../../README.md#model-gateway-shared-model--mcp-auth-for-boxes),
+whose `MODEL_GATEWAY_IP` pins the gateway's address in the guest).
 
 Then, from any directory you want to box up:
 
@@ -57,9 +62,9 @@ new/ls/start/rm` for lifecycle, an agent-presence probe (installing claude if
 it's the agent and missing; other agents must ship in the image), and
 `ssh -tt $LILBOX_SSH_HOST "attach <box> -- ..."` for the PTY. Remote boxes have no `/workspace` mount — the agent works on a
 checkout inside the box (clone it there, exe.dev-style). Agent auth: with a
-[`bifrost.env`](../../README.md#bifrost-shared-model--mcp-auth-for-boxes) on
+[`model-gateway.env`](../../README.md#model-gateway-shared-model--mcp-auth-for-boxes) on
 the box host (for the gateway flavor: in the gateway user's config dir), pi
-starts pre-authenticated against your bifrost gateway; otherwise `/login`
+starts pre-authenticated against your model gateway; otherwise `/login`
 once per box (it persists in the home volume).
 
 The box stays up between runs; `lilbox stop <box>` when you're done.

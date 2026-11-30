@@ -400,6 +400,11 @@ pub(crate) enum HcCommand {
         /// LILBOX_AGENT_CMD (default claude).
         #[arg(long)]
         agent: Option<String>,
+        /// Create remote boxes as tailnet nodes (`new --tailnet`), baked into
+        /// the remote template as LILBOX_TAILNET=1 — needed to reach
+        /// tailnet-only services like a model gateway from inside boxes.
+        #[arg(long)]
+        tailnet: bool,
     },
 }
 

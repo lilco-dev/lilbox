@@ -16,6 +16,10 @@ LILBOX_BIN=${LILBOX_BIN:-lilbox}
 AGENT=${LILBOX_AGENT_CMD:-claude}
 IMAGE=${LILBOX_IMAGE:-python}
 HOST=${LILBOX_SSH_HOST:-}
+# Non-empty: create remote boxes as tailnet nodes (`new --tailnet`), so they
+# can reach tailnet-only services (e.g. a model gateway) despite the
+# sandbox's private-range egress block.
+TAILNET=${LILBOX_TAILNET:-}
 
 # hd-<slug>-<6 hex of sha256(canonical path)> — same name for both flavors, so
 # a directory maps to one box per flavor and same-basename worktrees never
@@ -52,7 +56,11 @@ running) ;;
 	fi
 	if [ -n "$HOST" ]; then
 		echo "booting $name on $HOST ..."
-		lilbox_cmd new --image "$IMAGE" "$name"
+		if [ -n "$TAILNET" ]; then
+			lilbox_cmd new --tailnet --image "$IMAGE" "$name"
+		else
+			lilbox_cmd new --image "$IMAGE" "$name"
+		fi
 	else
 		[ -d "$path" ] || {
 			echo "lilbox-hc-agent: directory is gone: $path" >&2
