@@ -677,26 +677,32 @@ configure the guest. Requires `jq`.
 is **CLI flag > template > config > built-in default**. See
 [`config.toml.example`](config.toml.example).
 
-### Bifrost: shared model + MCP auth for boxes
+### Model gateway: shared model + MCP auth for boxes
 
-If `~/.config/lilbox/bifrost.env` exists (mode 600):
+If `~/.config/lilbox/model-gateway.env` exists (mode 600):
 
 ```sh
-BIFROST_URL=https://bifrost.example.com
-BIFROST_VK=sk-bf-...
+MODEL_GATEWAY_URL=https://gateway.example.com
+MODEL_GATEWAY_KEY=sk-...
+# Optional: pin the gateway hostname in each guest's /etc/hosts. Boxes get
+# public-internet egress only (private ranges are blocked), so a gateway on
+# your LAN or tailnet needs tailnet-joined boxes (`new --tailnet`) plus a
+# pinned tailnet address here:
+MODEL_GATEWAY_IP=100.x.y.z
 ```
 
-every exec/attach seeds pi's config in the guest from your
-[bifrost](https://github.com/maximhq/bifrost) gateway: `models.json` (an
-`openai-completions` provider at `$BIFROST_URL/v1`, with the model list fetched
-live from `/v1/models` for that virtual key), `mcp.json` (the gateway's `/mcp`
-as one HTTP server), and — only when absent, so in-box `/model` choices
-survive — `settings.json` defaulting to a coding-tuned model. Files are
-root-only (0600) in the box. One shared virtual key authenticates every box;
-rotating it propagates on the next attach. Seeding is best-effort: an
-unreachable bifrost warns and leaves the box unseeded rather than failing the
-attach. On a gateway host, the file lives in the *gateway user's* config dir,
-so every box created over SSH gets it too.
+every exec/attach seeds pi's config in the guest from your model gateway —
+any OpenAI-compatible router with virtual-key auth (LiteLLM, bifrost,
+Portkey, …): `models.json` (an `openai-completions` provider at
+`$MODEL_GATEWAY_URL/v1`, with the model list fetched live from `/v1/models`
+for that key), `mcp.json` (the gateway's `/mcp` as one HTTP server), and —
+only when absent, so in-box `/model` choices survive — `settings.json`
+defaulting to a coding-tuned model. Files are root-only (0600) in the box.
+One shared key authenticates every box; rotating it propagates on the next
+attach. Seeding is best-effort: an unreachable gateway warns and leaves the
+box unseeded rather than failing the attach. On an SSH-gateway host, the file
+lives in the *gateway user's* config dir, so every box created over SSH gets
+it too.
 
 ## Testing
 

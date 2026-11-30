@@ -111,6 +111,7 @@ fn hc_install_bakes_image_and_agent_into_both_templates() {
             "ghcr.io/boldsoftware/exeuntu",
             "--agent",
             "pi",
+            "--tailnet",
         ])
         .status()
         .unwrap();
@@ -123,11 +124,12 @@ fn hc_install_bakes_image_and_agent_into_both_templates() {
         "command: LILBOX_IMAGE=ghcr.io/boldsoftware/exeuntu LILBOX_AGENT_CMD=pi {}",
         script.display()
     )));
+    assert!(!local.contains("LILBOX_TAILNET"));
     let remote =
         fs::read_to_string(home.join(".config/herdr-core/templates/lilbox-remote.md")).unwrap();
     assert!(remote.contains(&format!(
         "command: LILBOX_SSH_HOST=lilbox@example.com \
-         LILBOX_IMAGE=ghcr.io/boldsoftware/exeuntu LILBOX_AGENT_CMD=pi {}",
+         LILBOX_IMAGE=ghcr.io/boldsoftware/exeuntu LILBOX_AGENT_CMD=pi LILBOX_TAILNET=1 {}",
         script.display()
     )));
 
@@ -331,6 +333,38 @@ fn agent_entrypoint_remote_flavor_uses_gateway() {
         format!("attach {name} -- sh -lc 'cd /workspace 2>/dev/null || true; exec claude'")
     );
     assert!(!attach.contains("base64"));
+
+    // With LILBOX_TAILNET set, creation asks the gateway for a tailnet node.
+    let ssh_log2 = home.join("ssh2.argv");
+    fs::write(
+        bin_dir.join("ssh"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\0' \"$@\" >>{}\nfor a in \"$@\"; do [ \"$a\" = ls ] && printf '[]'; done\nexit 0\n",
+            ssh_log2.display()
+        ),
+    )
+    .unwrap();
+    make_executable(&bin_dir.join("ssh"));
+    let status = Command::new(home.join(".local/share/lilbox/hc/lilbox-hc-agent"))
+        .current_dir(&work)
+        .env("PATH", &path_with_stub)
+        .env("HOME", &home)
+        .env("LILBOX_SSH_HOST", "lilbox@example.com")
+        .env("LILBOX_TAILNET", "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let flat2: Vec<String> = fs::read_to_string(&ssh_log2)
+        .unwrap()
+        .trim_end_matches('\0')
+        .split('\0')
+        .map(String::from)
+        .collect();
+    let new_at = flat2.iter().position(|a| a == "new").unwrap();
+    assert_eq!(
+        &flat2[new_at..new_at + 5],
+        ["new", "--tailnet", "--image", "python", name.as_str()]
+    );
 
     let _ = fs::remove_dir_all(home);
 }

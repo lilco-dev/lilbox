@@ -1,12 +1,12 @@
 mod app;
 mod auth;
-mod bifrost;
 mod cli;
 mod commands;
 mod config;
 mod gateway_server;
 mod logs;
 mod model;
+mod model_gateway;
 mod overlay;
 mod provision;
 mod sandbox;

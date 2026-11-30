@@ -52,7 +52,13 @@ pub(crate) fn cmd_hc(command: HcCommand) -> Result<i32> {
             remote_host,
             image,
             agent,
-        } => install(remote_host.as_deref(), image.as_deref(), agent.as_deref()),
+            tailnet,
+        } => install(
+            remote_host.as_deref(),
+            image.as_deref(),
+            agent.as_deref(),
+            tailnet,
+        ),
     }
 }
 
@@ -78,7 +84,12 @@ fn env_prefix(pairs: &[(&str, Option<&str>)]) -> Result<String> {
     Ok(prefix)
 }
 
-fn install(remote_host: Option<&str>, image: Option<&str>, agent: Option<&str>) -> Result<i32> {
+fn install(
+    remote_host: Option<&str>,
+    image: Option<&str>,
+    agent: Option<&str>,
+    tailnet: bool,
+) -> Result<i32> {
     let script_dir = xdg_dir("XDG_DATA_HOME", |home| home.join(".local/share"))?.join("lilbox/hc");
     let template_dir =
         xdg_dir("XDG_CONFIG_HOME", |home| home.join(".config"))?.join("herdr-core/templates");
@@ -103,6 +114,7 @@ fn install(remote_host: Option<&str>, image: Option<&str>, agent: Option<&str>) 
         ("LILBOX_SSH_HOST", remote_host),
         ("LILBOX_IMAGE", image),
         ("LILBOX_AGENT_CMD", agent),
+        ("LILBOX_TAILNET", tailnet.then_some("1")),
     ])?;
     let template_path = template_dir.join("lilbox-agent.md");
     let body = TEMPLATE
@@ -173,6 +185,7 @@ mod tests {
             ("LILBOX_SSH_HOST", Some("lilbox@example.com")),
             ("LILBOX_IMAGE", Some("ghcr.io/boldsoftware/exeuntu")),
             ("LILBOX_AGENT_CMD", Some("pi")),
+            ("LILBOX_TAILNET", Some("1")),
         ])
         .unwrap();
         let body = REMOTE_TEMPLATE
@@ -181,7 +194,8 @@ mod tests {
             .replace("{command}", "/x/lilbox-hc-agent");
         assert!(body.contains(
             "command: LILBOX_SSH_HOST=lilbox@example.com \
-             LILBOX_IMAGE=ghcr.io/boldsoftware/exeuntu LILBOX_AGENT_CMD=pi /x/lilbox-hc-agent"
+             LILBOX_IMAGE=ghcr.io/boldsoftware/exeuntu LILBOX_AGENT_CMD=pi \
+             LILBOX_TAILNET=1 /x/lilbox-hc-agent"
         ));
         assert!(!body.contains("{host}"));
         assert!(!body.contains("{env}"));
