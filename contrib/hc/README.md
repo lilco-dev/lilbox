@@ -90,3 +90,7 @@ upgrading lilbox to pick up entrypoint changes.
 - `templates/lilbox-agent.md` / `templates/lilbox-remote.md` — the templates
   as installed (the installer rewrites `command:` with the installed
   entrypoint's absolute path and, for the remote flavor, the gateway host).
+- `skills/lilbox-boxes/SKILL.md` — a pi skill teaching box-agent lifecycle and
+  safe cleanup (terminal ↔ box mapping, stop-vs-rm, the unpushed-work check
+  for remote boxes). Installed to `~/.pi/agent/skills/` so every pi session
+  knows how to reap stale box terminals and boxes.

@@ -10,6 +10,11 @@ use crate::cli::HcCommand;
 /// on PATH.
 const AGENT_SCRIPT: &str = include_str!("../../contrib/hc/bin/lilbox-hc-agent");
 
+/// Agent skill teaching box-agent lifecycle and cleanup; installed into pi's
+/// user skills dir so any session can reap box terminals/boxes safely. Kept
+/// in sync with contrib/hc/skills/lilbox-boxes/SKILL.md (the review copy).
+const BOXES_SKILL: &str = include_str!("../../contrib/hc/skills/lilbox-boxes/SKILL.md");
+
 /// Local-flavor template body; `{env}` is replaced with any baked
 /// `KEY=value ` prefixes (--image/--agent) and `{command}` with the installed
 /// script path. Kept in sync with contrib/hc/templates/lilbox-agent.md (the
@@ -148,6 +153,19 @@ fn install(
             }
         }
     }
+
+    // The cleanup skill goes to pi's user skills dir (fixed ~/.pi path, not
+    // XDG) so every pi session can reap box terminals/boxes safely.
+    let skill_dir = dirs::home_dir()
+        .context("could not determine home directory")?
+        .join(".pi/agent/skills/lilbox-boxes");
+    fs::create_dir_all(&skill_dir)
+        .with_context(|| format!("could not create {}", skill_dir.display()))?;
+    let skill_path = skill_dir.join("SKILL.md");
+    fs::write(&skill_path, BOXES_SKILL)
+        .with_context(|| format!("could not write {}", skill_path.display()))?;
+    println!("installed pi skill 'lilbox-boxes'");
+    println!("  skill:    {}", skill_path.display());
 
     println!();
     println!("requires `jq`; then:");
