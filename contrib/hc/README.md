@@ -56,9 +56,11 @@ The remote flavor swaps those steps for gateway calls: `ssh $LILBOX_SSH_HOST
 new/ls/start/rm` for lifecycle, an agent-presence probe (installing claude if
 it's the agent and missing; other agents must ship in the image), and
 `ssh -tt $LILBOX_SSH_HOST "attach <box> -- ..."` for the PTY. Remote boxes have no `/workspace` mount — the agent works on a
-checkout inside the box (clone it there, exe.dev-style) — and authenticate
-once per box (`/login` persists in the home volume); the gateway has no
-credential-injection path.
+checkout inside the box (clone it there, exe.dev-style). Agent auth: with a
+[`bifrost.env`](../../README.md#bifrost-shared-model--mcp-auth-for-boxes) on
+the box host (for the gateway flavor: in the gateway user's config dir), pi
+starts pre-authenticated against your bifrost gateway; otherwise `/login`
+once per box (it persists in the home volume).
 
 The box stays up between runs; `lilbox stop <box>` when you're done.
 

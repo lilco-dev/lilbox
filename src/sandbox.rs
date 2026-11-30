@@ -67,6 +67,7 @@ pub(crate) async fn connect_box(app: &App, name: &str, auto_resume: bool) -> Res
 /// `exec_env` is transient: applied to this exec/attach call only, never
 /// written into the sandbox's persisted config.
 pub(crate) async fn run_guest(
+    app: &App,
     sandbox: &Sandbox,
     command: &[String],
     cwd: Option<&str>,
@@ -75,6 +76,7 @@ pub(crate) async fn run_guest(
     if command.is_empty() {
         bail!("nothing to run");
     }
+    crate::bifrost::seed(sandbox, &app.config_dir).await;
     let cmd = &command[0];
     let args = &command[1..];
     let stdin_is_terminal = io::stdin().is_terminal();
@@ -190,6 +192,7 @@ pub(crate) async fn exec(app: &App, args: ExecArgs) -> Result<i32> {
         bail!("nothing to run - usage: lilbox exec NAME -- <cmd>");
     }
     run_guest(
+        app,
         &connect_box(app, &args.name, true).await?,
         &args.cmd,
         None,
@@ -200,19 +203,25 @@ pub(crate) async fn exec(app: &App, args: ExecArgs) -> Result<i32> {
 
 pub(crate) async fn attach(app: &App, args: ExecArgs) -> Result<i32> {
     let sandbox = connect_box(app, &args.name, true).await?;
-    attach_guest(&sandbox, &args.name, &args.cmd).await
+    attach_guest(app, &sandbox, &args.name, &args.cmd).await
 }
 
-pub(crate) async fn attach_guest(sandbox: &Sandbox, name: &str, cmd: &[String]) -> Result<i32> {
+pub(crate) async fn attach_guest(
+    app: &App,
+    sandbox: &Sandbox,
+    name: &str,
+    cmd: &[String],
+) -> Result<i32> {
     // microsandbox re-opens stdin's tty by path. Under Tailscale SSH the
     // slave can be root-owned (mode 600), so allocate a PTY we can re-open.
     if (cmd.is_empty() || io::stdout().is_terminal()) && stdin_tty_reopen_blocked() {
         return reexec_under_pty_shim(name, cmd);
     }
     if cmd.is_empty() {
+        crate::bifrost::seed(sandbox, &app.config_dir).await;
         return Ok(sandbox.attach_shell().await?);
     }
-    run_guest(sandbox, cmd, None, &[]).await
+    run_guest(app, sandbox, cmd, None, &[]).await
 }
 
 /// True when stdin is a tty we cannot re-open by path (e.g. a Tailscale SSH
@@ -279,9 +288,10 @@ pub(crate) async fn run(app: &App, args: RunArgs) -> Result<i32> {
     }
     let sandbox = builder.create().await?;
     let code = if args.cmd.is_empty() {
+        crate::bifrost::seed(&sandbox, &app.config_dir).await;
         sandbox.attach_shell().await?
     } else {
-        run_guest(&sandbox, &args.cmd, None, &[]).await?
+        run_guest(app, &sandbox, &args.cmd, None, &[]).await?
     };
     sandbox.stop().await?;
     Ok(code)
