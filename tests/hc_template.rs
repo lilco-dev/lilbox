@@ -60,6 +60,16 @@ fn hc_install_writes_script_and_template() {
     .unwrap();
     assert_eq!(fs::read_to_string(&script).unwrap(), repo_script);
 
+    // The cleanup skill lands in pi's user skills dir, pinned to its review
+    // copy the same way.
+    let skill = home.join(".pi/agent/skills/lilbox-boxes/SKILL.md");
+    let repo_skill = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/contrib/hc/skills/lilbox-boxes/SKILL.md"
+    ))
+    .unwrap();
+    assert_eq!(fs::read_to_string(&skill).unwrap(), repo_skill);
+
     // No --remote-host: no remote template.
     assert!(
         !home
