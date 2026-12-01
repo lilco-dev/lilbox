@@ -9,9 +9,13 @@
 //! MODEL_GATEWAY_KEY=sk-bf-...
 //! ```
 //!
-//! Seeding runs before every guest exec/attach and rewrites `models.json` and
-//! `mcp.json` (so key rotation propagates on the next attach), but writes
-//! `settings.json` only when absent — an in-box `/model` choice must survive.
+//! Seeding runs before every guest exec/attach: the key is upserted as a
+//! microsandbox secret (the guest holds only a placeholder; the real value is
+//! substituted on the wire, only for HTTPS to the gateway host — rotation in
+//! the env file propagates on the next attach), and `models.json` / `mcp.json`
+//! reference it via `$`-interpolation. `settings.json` is written only when
+//! absent — an in-box `/model` choice must survive. Key material is never
+//! written into the guest.
 
 use std::path::Path;
 use std::time::Duration;
@@ -94,7 +98,14 @@ fn parse_model_ids(body: &str) -> Result<Vec<String>, serde_json::Error> {
         .unwrap_or_default())
 }
 
-/// pi `models.json`: the gateway as an openai-completions provider with the VK.
+/// Guest env var carrying the gateway key. The guest only ever holds
+/// microsandbox's placeholder for it; the real key is substituted on the wire,
+/// and only for HTTPS requests to the gateway host (see `ensure_secret`).
+pub(crate) const GATEWAY_KEY_ENV: &str = "LILBOX_MODEL_GATEWAY_KEY";
+
+/// pi `models.json`: the gateway as an openai-completions provider. The
+/// apiKey is `$`-interpolated from the secret env var at request time — the
+/// key material itself is never written into the guest.
 fn models_json(config: &GatewayConfig, models: &[String]) -> String {
     let entries: Vec<serde_json::Value> = models
         .iter()
@@ -105,7 +116,7 @@ fn models_json(config: &GatewayConfig, models: &[String]) -> String {
             "gateway": {
                 "baseUrl": format!("{}/v1", config.url),
                 "api": "openai-completions",
-                "apiKey": config.vk,
+                "apiKey": format!("${GATEWAY_KEY_ENV}"),
                 "models": entries,
             }
         }
@@ -119,7 +130,7 @@ fn mcp_json(config: &GatewayConfig) -> String {
         "mcpServers": {
             "gateway": {
                 "url": format!("{}/mcp", config.url),
-                "headers": { "Authorization": format!("Bearer {}", config.vk) },
+                "headers": { "Authorization": format!("Bearer ${GATEWAY_KEY_ENV}") },
                 "description": "MCP servers routed through the model gateway",
             }
         }
@@ -177,9 +188,34 @@ pub(crate) async fn seed(sandbox: &Sandbox, config_dir: &Path) {
             return;
         }
     };
+    if let Err(err) = ensure_secret(sandbox, &config).await {
+        eprintln!(
+            "warning: could not attach the gateway key secret to the box ({err}); \
+             the seeded config will not authenticate until the box is recreated"
+        );
+    }
     if let Err(err) = seed_inner(sandbox, &config, &models).await {
         eprintln!("warning: could not seed pi config into the box: {err}");
     }
+}
+
+/// Upsert the gateway key as a microsandbox secret on the box: the guest sees
+/// a placeholder in `$LILBOX_MODEL_GATEWAY_KEY`, and the real key is
+/// substituted on the wire only for HTTPS requests to the gateway host.
+/// Upsert semantics rotate the material on every attach, so key rotation in
+/// model-gateway.env propagates without recreating boxes.
+async fn ensure_secret(sandbox: &Sandbox, config: &GatewayConfig) -> anyhow::Result<()> {
+    let host = url_host(&config.url).to_owned();
+    sandbox
+        .modify()
+        .secret(|s| {
+            s.env(GATEWAY_KEY_ENV)
+                .value(config.vk.clone())
+                .allow_host(host)
+        })
+        .apply()
+        .await?;
+    Ok(())
 }
 
 async fn seed_inner(
@@ -300,22 +336,29 @@ mod tests {
     }
 
     #[test]
-    fn models_json_wires_gateway_provider_with_vk() {
+    fn models_json_uses_env_interpolation_never_the_key() {
         let body = models_json(&config(), &["p/one".to_string()]);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         let provider = &parsed["providers"]["gateway"];
         assert_eq!(provider["baseUrl"], "https://gateway.example.com/v1");
         assert_eq!(provider["api"], "openai-completions");
-        assert_eq!(provider["apiKey"], "sk-bf-test");
+        assert_eq!(provider["apiKey"], format!("${GATEWAY_KEY_ENV}"));
         assert_eq!(provider["models"][0]["id"], "p/one");
+        // The whole point: key material must never land in the guest file.
+        assert!(!body.contains("sk-bf-test"));
     }
 
     #[test]
-    fn mcp_json_points_at_gateway_with_bearer_header() {
-        let parsed: serde_json::Value = serde_json::from_str(&mcp_json(&config())).unwrap();
+    fn mcp_json_points_at_gateway_with_interpolated_bearer() {
+        let body = mcp_json(&config());
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         let server = &parsed["mcpServers"]["gateway"];
         assert_eq!(server["url"], "https://gateway.example.com/mcp");
-        assert_eq!(server["headers"]["Authorization"], "Bearer sk-bf-test");
+        assert_eq!(
+            server["headers"]["Authorization"],
+            format!("Bearer ${GATEWAY_KEY_ENV}")
+        );
+        assert!(!body.contains("sk-bf-test"));
     }
 
     #[test]

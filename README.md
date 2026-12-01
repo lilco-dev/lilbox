@@ -722,12 +722,17 @@ Portkey, …): `models.json` (an `openai-completions` provider at
 `$MODEL_GATEWAY_URL/v1`, with the model list fetched live from `/v1/models`
 for that key), `mcp.json` (the gateway's `/mcp` as one HTTP server), and —
 only when absent, so in-box `/model` choices survive — `settings.json`
-defaulting to a coding-tuned model. Files are root-only (0600) in the box.
-One shared key authenticates every box; rotating it propagates on the next
-attach. Seeding is best-effort: an unreachable gateway warns and leaves the
-box unseeded rather than failing the attach. On an SSH-gateway host, the file
-lives in the *gateway user's* config dir, so every box created over SSH gets
-it too.
+defaulting to a coding-tuned model.
+
+The key itself never enters the guest: seeding upserts it as a microsandbox
+secret (`LILBOX_MODEL_GATEWAY_KEY`, allowed host = the gateway), so the box
+holds only a placeholder and the real value is substituted on the wire, only
+for HTTPS requests to the gateway host. The seeded files reference it via
+`$`-interpolation. One shared key authenticates every box; rotating it in the
+env file propagates on the next attach. Seeding is best-effort: an
+unreachable gateway warns and leaves the box unseeded rather than failing the
+attach. On an SSH-gateway host, the file lives in the *gateway user's* config
+dir, so every box created over SSH gets it too.
 
 ## Testing
 
