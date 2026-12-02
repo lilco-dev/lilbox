@@ -34,6 +34,7 @@ fn map_box_row(r: &rusqlite::Row) -> rusqlite::Result<BoxRow> {
 
 pub(crate) struct App {
     pub(crate) config_dir: PathBuf,
+    pub(crate) model_gateway: Option<crate::model_gateway::GatewayConfig>,
     pub(crate) data_dir: PathBuf,
     pub(crate) state_dir: PathBuf,
     pub(crate) db: Connection,
@@ -150,6 +151,7 @@ impl App {
         restrict_mode(&state_dir.join("state.db"), 0o600);
         migrate(&db)?;
         Ok(Self {
+            model_gateway: crate::model_gateway::load(&config_dir),
             config_dir,
             data_dir,
             state_dir,
@@ -246,6 +248,7 @@ mod tests {
         migrate(&db).unwrap();
         App {
             config_dir: PathBuf::new(),
+            model_gateway: None,
             data_dir: PathBuf::new(),
             state_dir: PathBuf::new(),
             db,

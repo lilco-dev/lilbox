@@ -6,28 +6,29 @@
 //!
 //! ```sh
 //! MODEL_GATEWAY_URL=https://gateway.example.com
-//! MODEL_GATEWAY_KEY=sk-bf-...
+//! MODEL_GATEWAY_KEY=your-virtual-key
 //! ```
 //!
-//! Seeding runs before every guest exec/attach and rewrites `models.json` and
-//! `mcp.json` (so key rotation propagates on the next attach), but writes
-//! `settings.json` only when absent — an in-box `/model` choice must survive.
+//! Register a source-backed microsandbox secret before boot. On exec/attach,
+//! rotate it and seed Pi's files with references to the guest placeholder, not
+//! the key itself. Write `settings.json` only when absent.
 
 use std::path::Path;
-use std::time::Duration;
 
-use microsandbox::Sandbox;
+use microsandbox::{
+    NetworkPolicy, NetworkRule, Sandbox, SecretSource,
+    sandbox::{SandboxBuilder, SandboxHandle, SandboxModificationBuilder},
+};
 
 const GUEST_PI_DIR: &str = "/root/.pi/agent";
+pub(crate) const GATEWAY_KEY_ENV: &str = "LILBOX_MODEL_GATEWAY_KEY";
+pub(crate) const HOST_KEY_ENV: &str = "LILBOX_HOST_MODEL_GATEWAY_KEY";
 
 pub(crate) struct GatewayConfig {
-    pub(crate) url: String,
+    url: String,
+    host: String,
     pub(crate) vk: String,
-    /// Optional IP to pin the gateway's hostname to in the guest's
-    /// /etc/hosts. Boxes can't use the host's split-horizon DNS, and the
-    /// gateway is typically tailnet-only: with tailnet-joined boxes
-    /// (`new --tailnet`), pin the gateway's 100.x address here.
-    pub(crate) ip: Option<std::net::IpAddr>,
+    private_rule: Option<NetworkRule>,
 }
 
 /// Load `<config_dir>/model-gateway.env`. `None` when the file is absent (feature
@@ -39,8 +40,8 @@ pub(crate) fn load(config_dir: &Path) -> Option<GatewayConfig> {
         Some(config) => Some(config),
         None => {
             eprintln!(
-                "warning: {} is malformed (need MODEL_GATEWAY_URL, MODEL_GATEWAY_KEY, and a valid IP \
-                 for an optional MODEL_GATEWAY_IP); skipping pi config seeding",
+                "warning: {} is malformed (need a gateway HTTPS URL on port 443, MODEL_GATEWAY_KEY, \
+                 and 0 or 1 for optional MODEL_GATEWAY_PRIVATE); skipping Pi config seeding",
                 path.display()
             );
             None
@@ -51,7 +52,7 @@ pub(crate) fn load(config_dir: &Path) -> Option<GatewayConfig> {
 fn parse_env(raw: &str) -> Option<GatewayConfig> {
     let mut url = None;
     let mut vk = None;
-    let mut ip = None;
+    let mut private = false;
     for line in raw.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -61,23 +62,74 @@ fn parse_env(raw: &str) -> Option<GatewayConfig> {
         match key.trim() {
             "MODEL_GATEWAY_URL" => url = Some(value.trim().trim_end_matches('/').to_owned()),
             "MODEL_GATEWAY_KEY" => vk = Some(value.trim().to_owned()),
-            "MODEL_GATEWAY_IP" => ip = Some(value.trim().parse().ok()?),
+            "MODEL_GATEWAY_PRIVATE" => match value.trim() {
+                "0" => private = false,
+                "1" => private = true,
+                _ => return None,
+            },
             _ => {}
         }
     }
-    match (url, vk) {
-        (Some(url), Some(vk)) if !url.is_empty() && !vk.is_empty() => {
-            Some(GatewayConfig { url, vk, ip })
-        }
-        _ => None,
+    let (url, vk) = (reqwest::Url::parse(url.as_deref()?).ok()?, vk?);
+    let host = url.host_str()?;
+    if url.scheme() != "https"
+        || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+        || vk.is_empty()
+        || vk.contains('\0')
+    {
+        return None;
     }
+    let private_rule = if private {
+        NetworkPolicy::builder()
+            .egress(|e| e.tcp().port(443).allow().domain(host))
+            .build()
+            .ok()?
+            .rules
+            .pop()
+    } else {
+        None
+    };
+    Some(GatewayConfig {
+        url: url.as_str().trim_end_matches('/').into(),
+        host: host.into(),
+        vk,
+        private_rule,
+    })
 }
 
-/// Hostname of the gateway URL (`https://host[:port][/…]` -> `host`).
-fn url_host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let rest = rest.split('/').next().unwrap_or(rest);
-    rest.split(':').next().unwrap_or(rest)
+pub(crate) fn register(builder: SandboxBuilder, config: Option<&GatewayConfig>) -> SandboxBuilder {
+    let Some(config) = config else {
+        return builder;
+    };
+    let builder = if let Some(rule) = &config.private_rule {
+        // The split-horizon answer must reach the guest, but only the gateway
+        // hostname on TCP/443 gets an exception to the private egress policy.
+        builder
+            .prepend_network_policy_rules(vec![rule.clone()])
+            .network(|n| n.dns_overlay(|dns| dns.rebind_protection(false)))
+    } else {
+        builder
+    };
+    builder.secret(|s| {
+        s.env(GATEWAY_KEY_ENV)
+            .source(SecretSource::env(HOST_KEY_ENV))
+            .allow_host(&config.host)
+    })
+}
+
+pub(crate) async fn prepare_start(sandbox: &SandboxHandle, config: Option<&GatewayConfig>) {
+    if let Some(config) = config
+        && let Err(err) = update_secret(sandbox.modify().next_start(), config).await
+    {
+        eprintln!("warning: could not register the gateway key before boot: {err}");
+    }
 }
 
 /// Model IDs from an OpenAI `/v1/models` response.
@@ -94,7 +146,9 @@ fn parse_model_ids(body: &str) -> Result<Vec<String>, serde_json::Error> {
         .unwrap_or_default())
 }
 
-/// pi `models.json`: the gateway as an openai-completions provider with the VK.
+/// pi `models.json`: the gateway as an openai-completions provider. The
+/// apiKey is `$`-interpolated from the secret env var at request time — the
+/// key material itself is never written into the guest.
 fn models_json(config: &GatewayConfig, models: &[String]) -> String {
     let entries: Vec<serde_json::Value> = models
         .iter()
@@ -105,7 +159,7 @@ fn models_json(config: &GatewayConfig, models: &[String]) -> String {
             "gateway": {
                 "baseUrl": format!("{}/v1", config.url),
                 "api": "openai-completions",
-                "apiKey": config.vk,
+                "apiKey": format!("${GATEWAY_KEY_ENV}"),
                 "models": entries,
             }
         }
@@ -119,7 +173,7 @@ fn mcp_json(config: &GatewayConfig) -> String {
         "mcpServers": {
             "gateway": {
                 "url": format!("{}/mcp", config.url),
-                "headers": { "Authorization": format!("Bearer {}", config.vk) },
+                "headers": { "Authorization": format!("Bearer ${{{GATEWAY_KEY_ENV}}}") },
                 "description": "MCP servers routed through the model gateway",
             }
         }
@@ -143,17 +197,24 @@ fn settings_json(models: &[String]) -> Option<String> {
     )
 }
 
-async fn fetch_models(config: &GatewayConfig) -> anyhow::Result<Vec<String>> {
-    let body = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()?
-        .get(format!("{}/v1/models", config.url))
-        .bearer_auth(&config.vk)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
+async fn fetch_models(sandbox: &Sandbox, config: &GatewayConfig) -> anyhow::Result<Vec<String>> {
+    // Prove this guest can authenticate before replacing its Pi config.
+    let out = sandbox
+        .exec(
+            "/bin/sh",
+            [
+                "-eu",
+                "-c",
+                r#"exec curl --fail --silent --show-error --max-time 5 -H "Authorization: Bearer $LILBOX_MODEL_GATEWAY_KEY" -- "$1""#,
+                "lilbox-model-gateway",
+                &format!("{}/v1/models", config.url),
+            ],
+        )
         .await?;
+    if !out.status().success {
+        anyhow::bail!("{}", out.stderr()?.trim());
+    }
+    let body = out.stdout()?;
     let models = parse_model_ids(&body)?;
     if models.is_empty() {
         anyhow::bail!("the gateway returned no models for this virtual key");
@@ -164,11 +225,18 @@ async fn fetch_models(config: &GatewayConfig) -> anyhow::Result<Vec<String>> {
 /// Write pi's gateway config into the guest. Best-effort throughout: a
 /// gateway hiccup must degrade to "box without seeded auth" (the agent can
 /// still /login), never to a failed attach.
-pub(crate) async fn seed(sandbox: &Sandbox, config_dir: &Path) {
-    let Some(config) = load(config_dir) else {
+pub(crate) async fn seed(sandbox: &Sandbox, config: Option<&GatewayConfig>) {
+    let Some(config) = config else {
         return;
     };
-    let models = match fetch_models(&config).await {
+    if let Err(err) = update_secret(sandbox.modify(), config).await {
+        eprintln!(
+            "warning: could not activate the gateway secret ({err}); \
+             leaving Pi config unchanged. Restart the box to register it before boot."
+        );
+        return;
+    }
+    let models = match fetch_models(sandbox, config).await {
         Ok(models) => models,
         Err(err) => {
             eprintln!(
@@ -177,9 +245,24 @@ pub(crate) async fn seed(sandbox: &Sandbox, config_dir: &Path) {
             return;
         }
     };
-    if let Err(err) = seed_inner(sandbox, &config, &models).await {
+    if let Err(err) = seed_inner(sandbox, config, &models).await {
         eprintln!("warning: could not seed pi config into the box: {err}");
     }
+}
+
+async fn update_secret(
+    modify: SandboxModificationBuilder,
+    config: &GatewayConfig,
+) -> anyhow::Result<()> {
+    modify
+        .secret(|s| {
+            s.env(GATEWAY_KEY_ENV)
+                .source(SecretSource::env(HOST_KEY_ENV))
+                .allow_host(&config.host)
+        })
+        .apply()
+        .await?;
+    Ok(())
 }
 
 async fn seed_inner(
@@ -187,29 +270,6 @@ async fn seed_inner(
     config: &GatewayConfig,
     models: &[String],
 ) -> anyhow::Result<()> {
-    // Pin the gateway hostname when MODEL_GATEWAY_IP is set — boxes can't use the
-    // host's split-horizon DNS. Replace any prior pin for the same host so a
-    // changed IP propagates on the next attach.
-    if let Some(ip) = config.ip {
-        let host = url_host(&config.url);
-        if host.is_empty()
-            || !host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-        {
-            anyhow::bail!("MODEL_GATEWAY_URL host '{host}' is not a plain hostname");
-        }
-        let script = format!(
-            "sed -i '/[[:space:]]{host}$/d' /etc/hosts && printf '%s %s\\n' {ip} {host} >> /etc/hosts"
-        );
-        let out = sandbox.shell(&script).await?;
-        if !out.status().success {
-            anyhow::bail!(
-                "could not pin {host} in the guest /etc/hosts: {}",
-                out.stderr().unwrap_or_default()
-            );
-        }
-    }
     let fs = sandbox.fs();
     fs.mkdir(GUEST_PI_DIR).await.ok(); // exists on re-seed
     let write = async |name: &str, body: String| -> anyhow::Result<()> {
@@ -231,7 +291,7 @@ async fn seed_inner(
     Ok(())
 }
 
-/// The VK is a credential: keep the seeded files root-only, like auth.json.
+/// Keep Pi's generated config private, like auth.json.
 async fn set_mode_600(sandbox: &Sandbox, path: &str) {
     use microsandbox::sandbox::fs::FsSetAttrs;
     let attrs = FsSetAttrs {
@@ -248,11 +308,8 @@ mod tests {
     use super::*;
 
     fn config() -> GatewayConfig {
-        GatewayConfig {
-            url: "https://gateway.example.com".into(),
-            vk: "sk-bf-test".into(),
-            ip: None,
-        }
+        parse_env("MODEL_GATEWAY_URL=https://gateway.example.com\nMODEL_GATEWAY_KEY=dummy-key")
+            .unwrap()
     }
 
     #[test]
@@ -263,26 +320,43 @@ mod tests {
         .unwrap();
         assert_eq!(config.url, "https://b.example.com");
         assert_eq!(config.vk, "sk-bf-1");
-        assert_eq!(config.ip, None);
+        assert!(config.private_rule.is_none());
     }
 
     #[test]
-    fn parse_env_accepts_an_optional_valid_ip_and_rejects_junk() {
+    fn private_gateway_requires_opt_in_and_allows_only_https() {
+        let base = "MODEL_GATEWAY_URL=https://gateway.example.com\nMODEL_GATEWAY_KEY=k";
+        assert!(parse_env(base).unwrap().private_rule.is_none());
+        assert!(parse_env(&format!("{base}\nMODEL_GATEWAY_PRIVATE=yes")).is_none());
+        let rule = parse_env(&format!("{base}\nMODEL_GATEWAY_PRIVATE=1"))
+            .unwrap()
+            .private_rule
+            .unwrap();
+        assert_eq!(rule.ports.len(), 1);
+        assert_eq!((rule.ports[0].start, rule.ports[0].end), (443, 443));
+        assert_eq!(rule.protocols.len(), 1);
+    }
+
+    #[test]
+    fn parse_env_checks_the_tls_destination() {
         let config =
-            parse_env("MODEL_GATEWAY_URL=https://b.example.com\nMODEL_GATEWAY_KEY=k\nMODEL_GATEWAY_IP=100.64.0.7\n")
+            parse_env("MODEL_GATEWAY_URL=https://B.example.com:443/path/\nMODEL_GATEWAY_KEY=k")
                 .unwrap();
-        assert_eq!(config.ip, Some("100.64.0.7".parse().unwrap()));
-        assert!(
-            parse_env("MODEL_GATEWAY_URL=https://b.example.com\nMODEL_GATEWAY_KEY=k\nMODEL_GATEWAY_IP=nope\n")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn url_host_strips_scheme_port_and_path() {
-        assert_eq!(url_host("https://b.example.com"), "b.example.com");
-        assert_eq!(url_host("https://b.example.com:8443/x"), "b.example.com");
-        assert_eq!(url_host("b.example.com/v1"), "b.example.com");
+        assert_eq!(config.url, "https://b.example.com/path");
+        assert_eq!(config.host, "b.example.com");
+        for url in [
+            "http://b.example.com",
+            "https://b.example.com:8443",
+            "https://user@b.example.com",
+            "https://b.example.com?query",
+            "https://b.example.com#fragment",
+            "https://*.example.com",
+        ] {
+            assert!(
+                parse_env(&format!("MODEL_GATEWAY_URL={url}\nMODEL_GATEWAY_KEY=k")).is_none(),
+                "{url}"
+            );
+        }
     }
 
     #[test]
@@ -300,22 +374,28 @@ mod tests {
     }
 
     #[test]
-    fn models_json_wires_gateway_provider_with_vk() {
+    fn models_json_uses_env_interpolation_never_the_key() {
         let body = models_json(&config(), &["p/one".to_string()]);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         let provider = &parsed["providers"]["gateway"];
         assert_eq!(provider["baseUrl"], "https://gateway.example.com/v1");
         assert_eq!(provider["api"], "openai-completions");
-        assert_eq!(provider["apiKey"], "sk-bf-test");
+        assert_eq!(provider["apiKey"], format!("${GATEWAY_KEY_ENV}"));
         assert_eq!(provider["models"][0]["id"], "p/one");
+        assert!(!body.contains("dummy-key"));
     }
 
     #[test]
-    fn mcp_json_points_at_gateway_with_bearer_header() {
-        let parsed: serde_json::Value = serde_json::from_str(&mcp_json(&config())).unwrap();
+    fn mcp_json_points_at_gateway_with_interpolated_bearer() {
+        let body = mcp_json(&config());
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         let server = &parsed["mcpServers"]["gateway"];
         assert_eq!(server["url"], "https://gateway.example.com/mcp");
-        assert_eq!(server["headers"]["Authorization"], "Bearer sk-bf-test");
+        assert_eq!(
+            server["headers"]["Authorization"],
+            format!("Bearer ${{{GATEWAY_KEY_ENV}}}")
+        );
+        assert!(!body.contains("dummy-key"));
     }
 
     #[test]

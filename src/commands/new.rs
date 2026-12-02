@@ -249,16 +249,19 @@ pub(crate) async fn cmd_new(app: &App, args: NewArgs, opts: NewOptions) -> Resul
     if let Some(t) = &template {
         println!("    {:9} {}", dim("template"), t.name);
     }
-    let mut builder = configure_builder(SandboxSettings {
-        name: &name,
-        image: &image,
-        host_port,
-        guest_port,
-        cpus,
-        memory,
-        idle_timeout: idle,
-        volume: volume.as_deref(),
-    });
+    let mut builder = configure_builder(
+        app,
+        SandboxSettings {
+            name: &name,
+            image: &image,
+            host_port,
+            guest_port,
+            cpus,
+            memory,
+            idle_timeout: idle,
+            volume: volume.as_deref(),
+        },
+    );
     if let Some(workspace) = &opts.workspace {
         builder = builder
             .workdir(WORKSPACE)

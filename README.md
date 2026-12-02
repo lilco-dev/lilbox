@@ -709,25 +709,36 @@ If `~/.config/lilbox/model-gateway.env` exists (mode 600):
 ```sh
 MODEL_GATEWAY_URL=https://gateway.example.com
 MODEL_GATEWAY_KEY=sk-...
-# Optional: pin the gateway hostname in each guest's /etc/hosts. Boxes get
-# public-internet egress only (private ranges are blocked), so a gateway on
-# your LAN or tailnet needs tailnet-joined boxes (`new --tailnet`) plus a
-# pinned tailnet address here:
-MODEL_GATEWAY_IP=100.x.y.z
+# Uncomment if the gateway resolves to a private address on the box host:
+# MODEL_GATEWAY_PRIVATE=1
 ```
 
 every exec/attach seeds pi's config in the guest from your model gateway —
 any OpenAI-compatible router with virtual-key auth (LiteLLM, bifrost,
 Portkey, …): `models.json` (an `openai-completions` provider at
-`$MODEL_GATEWAY_URL/v1`, with the model list fetched live from `/v1/models`
-for that key), `mcp.json` (the gateway's `/mcp` as one HTTP server), and —
-only when absent, so in-box `/model` choices survive — `settings.json`
-defaulting to a coding-tuned model. Files are root-only (0600) in the box.
-One shared key authenticates every box; rotating it propagates on the next
-attach. Seeding is best-effort: an unreachable gateway warns and leaves the
-box unseeded rather than failing the attach. On an SSH-gateway host, the file
-lives in the *gateway user's* config dir, so every box created over SSH gets
-it too.
+`$MODEL_GATEWAY_URL/v1`, with the model list fetched from the guest using
+`curl` and the placeholder key), `mcp.json` (the gateway's `/mcp` as one HTTP
+server), and — only when absent, so in-box `/model` choices survive —
+`settings.json` defaulting to a coding-tuned model.
+
+Lilbox registers the key as a host-backed microsandbox secret before boot.
+The guest and its Pi config use only a placeholder. The gateway must be
+reachable over HTTPS on port 443 through microsandbox's network; traffic
+routed through a Tailscale interface **inside the guest** bypasses substitution.
+For private split-horizon DNS, `MODEL_GATEWAY_PRIVATE=1` allows private DNS
+answers in the guest and adds a TCP/443 egress rule for only the configured
+hostname. Other private egress stays blocked by the default policy. The box
+host must resolve and reach the gateway; the guest does not need to join
+Tailscale. Replace any old `MODEL_GATEWAY_IP` setting with this opt-in.
+Existing private-gateway boxes need a new VM network configuration (`lilbox
+rebuild` for a box with a persistent home volume).
+
+For public gateways, restart existing boxes once to register the secret.
+Later key rotations apply at the next exec/attach on runtimes that support
+live rotation.
+If rotation or model discovery fails, lilbox warns and leaves Pi's files
+unchanged. Keep the env file on the box host for subsequent boots; on an
+SSH-gateway host it belongs in the *gateway user's* config directory.
 
 ## Testing
 
