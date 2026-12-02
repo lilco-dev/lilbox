@@ -6,10 +6,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use microsandbox::{ExecEvent, MicrosandboxError, Sandbox, sandbox::SandboxStatus};
+use microsandbox::{
+    ExecEvent, MicrosandboxError, Sandbox,
+    sandbox::{SandboxHandle, SandboxStatus},
+};
 
 use crate::app::App;
 use crate::cli::{ExecArgs, RunArgs};
+use crate::model_gateway;
 use crate::util::{parse_duration, random_name};
 
 const DEFAULT_HOME: &str = "/root";
@@ -52,13 +56,23 @@ pub(crate) async fn connect_box(app: &App, name: &str, auto_resume: bool) -> Res
         SandboxStatus::Running | SandboxStatus::Draining => Ok(handle.connect().await?),
         _ if auto_resume && row.stopped_reason.as_deref() != Some("user") => {
             println!("resuming {name} ...");
-            let sandbox = handle.start_detached().await?;
+            let sandbox = start_box(app, &handle).await?;
             app.db
                 .execute("UPDATE boxes SET stopped_reason=NULL WHERE name=?1", [name])?;
             Ok(sandbox)
         }
         _ => bail!("box '{name}' is stopped - start it with: lilbox start {name}"),
     }
+}
+
+pub(crate) async fn start_box(app: &App, handle: &SandboxHandle) -> Result<Sandbox> {
+    if !matches!(
+        handle.status_snapshot(),
+        SandboxStatus::Running | SandboxStatus::Draining
+    ) {
+        model_gateway::prepare_start(handle, app.model_gateway.as_ref()).await;
+    }
+    Ok(handle.start_detached().await?)
 }
 
 /// `exec_env` is transient: applied to this exec/attach call only, never
@@ -73,7 +87,7 @@ pub(crate) async fn run_guest(
     if command.is_empty() {
         bail!("nothing to run");
     }
-    crate::model_gateway::seed(sandbox, &app.config_dir).await;
+    model_gateway::seed(sandbox, app.model_gateway.as_ref()).await;
     let cmd = &command[0];
     let args = &command[1..];
     let stdin_is_terminal = io::stdin().is_terminal();
@@ -215,7 +229,7 @@ pub(crate) async fn attach_guest(
         return reexec_under_pty_shim(name, cmd);
     }
     if cmd.is_empty() {
-        crate::model_gateway::seed(sandbox, &app.config_dir).await;
+        model_gateway::seed(sandbox, app.model_gateway.as_ref()).await;
         return Ok(sandbox.attach_shell().await?);
     }
     run_guest(app, sandbox, cmd, None, &[]).await
@@ -283,9 +297,11 @@ pub(crate) async fn run(app: &App, args: RunArgs) -> Result<i32> {
     if let Some(ttl) = args.ttl {
         builder = builder.max_duration(parse_duration(&ttl)?);
     }
-    let sandbox = builder.create().await?;
+    let sandbox = model_gateway::register(builder, app.model_gateway.as_ref())
+        .create()
+        .await?;
     let code = if args.cmd.is_empty() {
-        crate::model_gateway::seed(&sandbox, &app.config_dir).await;
+        model_gateway::seed(&sandbox, app.model_gateway.as_ref()).await;
         sandbox.attach_shell().await?
     } else {
         run_guest(app, &sandbox, &args.cmd, None, &[]).await?
@@ -306,6 +322,7 @@ pub(crate) struct SandboxSettings<'a> {
 }
 
 pub(crate) fn configure_builder(
+    app: &App,
     settings: SandboxSettings<'_>,
 ) -> microsandbox::sandbox::SandboxBuilder {
     let mut builder = Sandbox::builder(settings.name)
@@ -327,7 +344,7 @@ pub(crate) fn configure_builder(
             m.named_with(volume, |v| v.ensure_exists())
         });
     }
-    builder
+    model_gateway::register(builder, app.model_gateway.as_ref())
 }
 
 pub(crate) async fn stop_and_remove(name: &str) -> Result<()> {

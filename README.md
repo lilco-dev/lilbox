@@ -709,11 +709,8 @@ If `~/.config/lilbox/model-gateway.env` exists (mode 600):
 ```sh
 MODEL_GATEWAY_URL=https://gateway.example.com
 MODEL_GATEWAY_KEY=sk-...
-# Optional: pin the gateway hostname in each guest's /etc/hosts. Boxes get
-# public-internet egress only (private ranges are blocked), so a gateway on
-# your LAN or tailnet needs tailnet-joined boxes (`new --tailnet`) plus a
-# pinned tailnet address here:
-MODEL_GATEWAY_IP=100.x.y.z
+# Optional: pin the gateway hostname in each guest's /etc/hosts.
+# MODEL_GATEWAY_IP=192.0.2.10
 ```
 
 every exec/attach seeds pi's config in the guest from your model gateway —
@@ -724,15 +721,17 @@ for that key), `mcp.json` (the gateway's `/mcp` as one HTTP server), and —
 only when absent, so in-box `/model` choices survive — `settings.json`
 defaulting to a coding-tuned model.
 
-The key itself never enters the guest: seeding upserts it as a microsandbox
-secret (`LILBOX_MODEL_GATEWAY_KEY`, allowed host = the gateway), so the box
-holds only a placeholder and the real value is substituted on the wire, only
-for HTTPS requests to the gateway host. The seeded files reference it via
-`$`-interpolation. One shared key authenticates every box; rotating it in the
-env file propagates on the next attach. Seeding is best-effort: an
-unreachable gateway warns and leaves the box unseeded rather than failing the
-attach. On an SSH-gateway host, the file lives in the *gateway user's* config
-dir, so every box created over SSH gets it too.
+Lilbox registers the key as a host-backed microsandbox secret before boot.
+The guest and its Pi config use only a placeholder. The gateway must be
+reachable over HTTPS on port 443 through microsandbox's network; traffic
+routed through a Tailscale interface **inside the guest** bypasses substitution.
+`MODEL_GATEWAY_IP` alone does not make a tailnet-only gateway compatible.
+
+Restart existing boxes once to register the secret. Later key rotations
+are applied at the next exec/attach on runtimes that support live rotation.
+If rotation or model discovery fails, lilbox warns and leaves Pi's files
+unchanged. Keep the env file on the box host for subsequent boots; on an
+SSH-gateway host it belongs in the *gateway user's* config directory.
 
 ## Testing
 

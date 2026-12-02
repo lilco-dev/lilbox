@@ -21,10 +21,9 @@ templates' command lines. [exeuntu](https://github.com/boldsoftware/exeuntu)
 (exe.dev's base image) ships pi, claude, codex, and opencode preinstalled,
 which skips the remote flavor's runtime agent install entirely. `--tailnet`
 bakes `LILBOX_TAILNET=1` into the remote template so new boxes join the
-tailnet as their own nodes — required when the box must reach tailnet-only
-services (e.g. a model gateway; see the root README's
-[model gateway section](../../README.md#model-gateway-shared-model--mcp-auth-for-boxes),
-whose `MODEL_GATEWAY_IP` pins the gateway's address in the guest).
+tailnet as their own nodes to reach tailnet-only services. Traffic over a
+box's tailnet interface bypasses microsandbox credential substitution; see
+[model gateway auth](../../README.md#model-gateway-shared-model--mcp-auth-for-boxes).
 
 Then, from any directory you want to box up:
 

@@ -6,7 +6,7 @@ use rusqlite::params;
 use super::net;
 use crate::app::App;
 use crate::provision::{provision, teardown};
-use crate::sandbox::{SandboxSettings, configure_builder, stop_and_remove};
+use crate::sandbox::{SandboxSettings, configure_builder, start_box, stop_and_remove};
 use crate::tailscale::{ForkPlan, TAILNET_SCRUB_SCRIPT, plan_fork};
 use crate::util::{DEFAULT_GUEST_PORT, alloc_host_port, now};
 
@@ -53,7 +53,7 @@ pub(crate) async fn stop(app: &App, name: String) -> Result<()> {
 
 pub(crate) async fn start(app: &App, name: String) -> Result<()> {
     app.require_row(&name)?;
-    Sandbox::get(&name).await?.start_detached().await?;
+    start_box(app, &Sandbox::get(&name).await?).await?;
     app.db.execute(
         "UPDATE boxes SET stopped_reason=NULL WHERE name=?1",
         [&name],
@@ -69,7 +69,7 @@ pub(crate) async fn restart(app: &App, name: String) -> Result<()> {
         Ok(()) | Err(MicrosandboxError::SandboxNotRunning(_)) => {}
         Err(err) => return Err(err.into()),
     }
-    Sandbox::start_detached(&name).await?;
+    start_box(app, &Sandbox::get(&name).await?).await?;
     app.db.execute(
         "UPDATE boxes SET stopped_reason=NULL WHERE name=?1",
         [&name],
@@ -138,7 +138,7 @@ pub(crate) async fn fork(
     let snapshot = format!("lilbox-{name}-{}", now());
     let snapshot_result = handle.snapshot(&snapshot).await;
     if was_running {
-        let restart_result = Sandbox::start_detached(&name).await;
+        let restart_result = async { start_box(app, &Sandbox::get(&name).await?).await }.await;
         match (snapshot_result, restart_result) {
             (Ok(_), Ok(_)) => {}
             (Err(snapshot_error), Ok(_)) => return Err(snapshot_error.into()),
@@ -157,10 +157,11 @@ pub(crate) async fn fork(
     }
     let host_port = alloc_host_port()?;
     let guest_port = row.guest_port.unwrap_or(DEFAULT_GUEST_PORT);
-    Sandbox::builder(&new)
+    let builder = Sandbox::builder(&new)
         .from_snapshot(&snapshot)
         .port(host_port, guest_port)
-        .detached(true)
+        .detached(true);
+    crate::model_gateway::register(builder, app.model_gateway.as_ref())
         .create_detached()
         .await?;
     // A NULL tailscale_node doesn't prove the guest is clean: a box joined by
@@ -210,16 +211,19 @@ pub(crate) async fn rebuild(app: &App, name: String, image: Option<String>) -> R
         .host_port
         .ok_or_else(|| anyhow!("box has no host port"))?;
     stop_and_remove(&name).await?;
-    configure_builder(SandboxSettings {
-        name: &name,
-        image: &image,
-        host_port,
-        guest_port: row.guest_port.unwrap_or(DEFAULT_GUEST_PORT),
-        cpus: None,
-        memory: None,
-        idle_timeout: None,
-        volume: Some(volume),
-    })
+    configure_builder(
+        app,
+        SandboxSettings {
+            name: &name,
+            image: &image,
+            host_port,
+            guest_port: row.guest_port.unwrap_or(DEFAULT_GUEST_PORT),
+            cpus: None,
+            memory: None,
+            idle_timeout: None,
+            volume: Some(volume),
+        },
+    )
     .create_detached()
     .await?;
     app.db.execute(
